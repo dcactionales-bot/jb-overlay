@@ -304,7 +304,8 @@ static int RealMain() {
 
     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
     MARGINS margins{-1,-1,-1,-1}; DwmExtendFrameIntoClientArea(hwnd, &margins);
-    SetWindowDisplayAffinity(hwnd, 0x11);
+    // WDA_EXCLUDEFROMCAPTURE removed — kid wants screenshots to work
+    // SetWindowDisplayAffinity(hwnd, 0x11);
 
     Stage("[dx11] device olusturuluyor...");
     if (!CreateDevice(hwnd)) {
@@ -408,7 +409,11 @@ static int RealMain() {
             Stage("[detach] FiveM kapandi — yeniden bekleniyor");
         }
         if (!proc && GetTickCount64() >= nextAttachMs) {
+            // try multiple process names
             DWORD pid = FindFiveMProcess(offsets.targetHint);
+            if (!pid) pid = FindFiveMProcess("FiveM_GTAProcess");
+            if (!pid) pid = FindFiveMProcess("GTA5.exe");
+            if (!pid) pid = FindFiveMProcess("FiveM.exe");
             if (pid && proc.Attach(pid)) {
                 Stage("*** FIVEM BAGLANDI pid=%lu ***", static_cast<unsigned long>(pid));
                 attached = true;
@@ -439,6 +444,19 @@ static int RealMain() {
             if (gameFocused) {
                 aim.RunAim(sw, sh);
                 aim.RunTrigger(sw, sh);
+            }
+            // throttled console diagnostic every 5 seconds
+            static ULONGLONG lastDiag = 0;
+            ULONGLONG nowD = GetTickCount64();
+            if (nowD - lastDiag > 5000) {
+                lastDiag = nowD;
+                Stage("[diag] scan=%s phase=%d ent=%d PF=0x%llX RP=0x%llX VM=0x%llX",
+                    aim.SigsFound() ? "OK" : "FAIL",
+                    aim.ScanPhase(),
+                    aim.EntityCount(),
+                    static_cast<unsigned long long>(aim.PedFactory()),
+                    static_cast<unsigned long long>(aim.ReplayIface()),
+                    static_cast<unsigned long long>(aim.ViewMatrixAddr()));
             }
         }
 
@@ -477,26 +495,39 @@ static int RealMain() {
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         aim.RenderOverlay(dl, sw, sh);
 
-        if (!menuOpen) {
+        // always-visible diagnostic strip
+        {
             ImFont* font = ImGui::GetFont();
-            char pill[128];
+            char pill[256];
             if (!attached) {
-                std::snprintf(pill, sizeof pill, "JB SILENT  |  BEKLENIYOR...");
+                std::snprintf(pill, sizeof pill, "JB SILENT  |  FIVEM BEKLENIYOR...");
             } else {
-                const char* boneNames[] = {"K","B","G","P"};
-                int bi = std::clamp(aim.aimCfg_.bone, 0, 3);
-                std::snprintf(pill, sizeof pill, "JB SILENT  |  %s  |  %d  |  %s%s",
-                    aim.SigsFound() ? "OK" : "..",
+                std::snprintf(pill, sizeof pill,
+                    "JB  |  SCAN:%s (p%d)  |  %d hedef  |  PF:%llX  RP:%llX  VM:%llX%s%s",
+                    aim.SigsFound() ? "OK" : "...",
+                    aim.ScanPhase(),
                     aim.EntityCount(),
-                    boneNames[bi],
-                    aim.LockedTarget() >= 0 ? "  LOCK" : "");
+                    static_cast<unsigned long long>(aim.PedFactory()),
+                    static_cast<unsigned long long>(aim.ReplayIface()),
+                    static_cast<unsigned long long>(aim.ViewMatrixAddr()),
+                    aim.LockedTarget() >= 0 ? "  LOCK" : "",
+                    aim.espCfg_.enabled ? "  ESP" : "");
             }
             ImVec2 sz = ImGui::CalcTextSize(pill);
             float px = 6.f, py = 3.f;
             dl->AddRectFilled(ImVec2(10, 10), ImVec2(10 + sz.x + px * 2, 10 + sz.y + py * 2),
-                IM_COL32(8, 8, 12, 160), 4.f);
-            ImU32 col = attached ? IM_COL32(100, 220, 120, 200) : IM_COL32(255, 80, 80, 200);
+                IM_COL32(8, 8, 12, 200), 4.f);
+            ImU32 col = attached
+                ? (aim.SigsFound() ? IM_COL32(100, 220, 120, 220) : IM_COL32(255, 200, 50, 220))
+                : IM_COL32(255, 80, 80, 220);
             dl->AddText(font, font->FontSize, ImVec2(10 + px, 10 + py), col, pill);
+
+            // second line: quick help
+            if (!menuOpen) {
+                const char* help = "INS=menu  END=cikis  F5=offset  F6=kaydet";
+                dl->AddText(font, font->FontSize, ImVec2(10 + px, 10 + py + sz.y + 4.f),
+                    IM_COL32(180, 180, 180, 140), help);
+            }
         }
 
         ImGui::Render();

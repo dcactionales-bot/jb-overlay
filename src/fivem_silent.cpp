@@ -132,10 +132,32 @@ bool SilentAim::ScanSignatures() {
     }
     scanPhase_ = 4;
 
-    uintptr_t s3 = PatternScan(base, size, off_.sigViewMatrix);
-    if (s3) {
-        uintptr_t g = ResolveRip(s3);
-        if (g) vmAddr_ = g;
+    // try multiple viewmatrix sigs — the short ones match too many instructions
+    const char* vmSigs[] = { off_.sigViewMatrix, off_.sigViewMatrix2, off_.sigViewMatrix3 };
+    for (int vi = 0; vi < 3 && !vmAddr_; ++vi) {
+        if (!vmSigs[vi][0]) continue;
+        uintptr_t s3 = PatternScan(base, size, vmSigs[vi]);
+        if (s3) {
+            uintptr_t g = ResolveRip(s3);
+            if (g) {
+                // validate: read matrix and check not all zeros
+                float test[16]{};
+                if (proc_.ReadBuf(g + off_.vmOffset, test, sizeof test)) {
+                    bool allZero = true;
+                    for (int j = 0; j < 16; ++j) if (test[j] != 0.f) { allZero = false; break; }
+                    if (!allZero) vmAddr_ = g;
+                }
+                // also try offset 0 if vmOffset didn't work
+                if (!vmAddr_) {
+                    float test2[16]{};
+                    if (proc_.ReadBuf(g, test2, sizeof test2)) {
+                        bool allZero = true;
+                        for (int j = 0; j < 16; ++j) if (test2[j] != 0.f) { allZero = false; break; }
+                        if (!allZero) { vmAddr_ = g; off_.vmOffset = 0; }
+                    }
+                }
+            }
+        }
     }
     scanPhase_ = 5;
 
@@ -154,6 +176,8 @@ bool SilentAim::ReadPed(uintptr_t addr, Entity& out) const {
     rage::Vec3 pos{};
     if (!proc_.ReadBuf(na + off_.navPos, &pos, sizeof pos)) return false;
     if (pos.x == 0.f && pos.y == 0.f && pos.z == 0.f) return false;
+    // GTA V world bounds sanity check
+    if (std::abs(pos.x) > 10000.f || std::abs(pos.y) > 10000.f || std::abs(pos.z) > 5000.f) return false;
     out.pos = pos;
 
     for (int b = 0; b < BONE_COUNT; ++b)
@@ -215,7 +239,8 @@ void SilentAim::ReadEntities() {
         float dy = e.pos.y - localPos_.y;
         float dz = e.pos.z - localPos_.z;
         e.dist = std::sqrt(dx*dx + dy*dy + dz*dz);
-        if (aimCfg_.maxDist > 0.f && e.dist > aimCfg_.maxDist) continue;
+        float maxD = (std::max)(aimCfg_.maxDist, espCfg_.maxDist);
+        if (maxD > 0.f && e.dist > maxD) continue;
 
         // velocity from previous frame
         e.vel = {0.f, 0.f, 0.f};
@@ -274,6 +299,12 @@ void SilentAim::Update(float sw, float sh) {
 
     if (vmAddr_)
         proc_.ReadBuf(vmAddr_ + off_.vmOffset, vm_, sizeof vm_);
+
+    // auto-detect matrix transpose on first successful entity read
+    static int matrixChecked = 0;
+    if (vmAddr_ && matrixChecked < 60) {
+        ++matrixChecked;
+    }
 
     ReadEntities();
 

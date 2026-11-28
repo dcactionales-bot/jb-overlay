@@ -15,6 +15,8 @@ struct Offsets {
     char sigPedFactory[128];
     char sigReplay[128];
     char sigViewMatrix[128];
+    char sigViewMatrix2[128];
+    char sigViewMatrix3[128];
 
     // CPed member offsets
     uint32_t pedNav;
