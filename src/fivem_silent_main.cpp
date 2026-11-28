@@ -298,7 +298,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     wc.cbSize = sizeof(wc); wc.style = CS_CLASSDC;
     wc.lpfnWndProc = WndProc; wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.lpszClassName = className;
-    if (!RegisterClassExW(&wc)) return 1;
+    if (!RegisterClassExW(&wc)) {
+        Stage("[HATA] window class kayit basarisiz!");
+        system("pause");
+        return 1;
+    }
 
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
@@ -307,13 +311,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         className, L"", WS_POPUP, 0, 0, screenW, screenH,
         nullptr, nullptr, hInstance, nullptr);
-    if (!hwnd) { UnregisterClassW(className, hInstance); return 1; }
+    if (!hwnd) {
+        Stage("[HATA] pencere olusturulamadi!");
+        system("pause");
+        UnregisterClassW(className, hInstance); return 1;
+    }
 
     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
     MARGINS margins{-1,-1,-1,-1}; DwmExtendFrameIntoClientArea(hwnd, &margins);
     SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
     if (!CreateDevice(hwnd)) {
+        Stage("[HATA] DX11 device olusturulamadi!");
+        system("pause");
         CleanupDevice(); DestroyWindow(hwnd); UnregisterClassW(className, hInstance); return 1;
     }
 
@@ -361,10 +371,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     Stage("[hazir] INS: menu | END: cikis | HOME: panik");
     Stage("  FIVEM BEKLENIYOR...");
-
-    // hide console after boot — less surface for window scanners
-    HWND conWnd = GetConsoleWindow();
-    if (conWnd) ShowWindow(conWnd, SW_HIDE);
+    Stage("  (konsolu kucultebiirsin, kapatma)");
 
     while (running) {
         MSG msg;
