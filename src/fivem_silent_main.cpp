@@ -217,26 +217,21 @@ void EraseCommandLine() {
     if (imgBuf && *imgLen > 0) { SecureZeroMemory(imgBuf, *imgLen); *imgLen = 0; }
 }
 
+bool g_applied = false;
+
 void Apply() {
-    UnhookNtdll();
-    HideThread();
-    ClearHeaders();
-    EraseCommandLine();
+    if (g_applied) return;
+    __try {
+        UnhookNtdll();
+        HideThread();
+        EraseCommandLine();
+        g_applied = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // bypass crashed — survive without it
+    }
 }
 
 }  // namespace bypass
-
-bool IsAdmin() {
-    BOOL admin = FALSE;
-    SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
-    PSID grp = nullptr;
-    if (AllocateAndInitializeSid(&ntAuth, 2, SECURITY_BUILTIN_DOMAIN_RID,
-        DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &grp)) {
-        CheckTokenMembership(nullptr, grp, &admin);
-        FreeSid(grp);
-    }
-    return admin != FALSE;
-}
 
 void EnableDebugPriv() {
     HANDLE tok = nullptr;
@@ -250,27 +245,19 @@ void EnableDebugPriv() {
     CloseHandle(tok);
 }
 
-void RelaunchAsAdmin() {
-    wchar_t path[MAX_PATH]{}; GetModuleFileNameW(nullptr, path, MAX_PATH);
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof sei; sei.lpVerb = L"runas"; sei.lpFile = path; sei.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&sei);
-}
-
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
-    if (!IsAdmin()) { RelaunchAsAdmin(); return 0; }
-
+static int RealMain(HINSTANCE hInstance) {
     AllocConsole();
     FILE* fDummy;
     freopen_s(&fDummy, "CONOUT$", "w", stdout);
     freopen_s(&fDummy, "CONOUT$", "w", stderr);
     freopen_s(&fDummy, "CONIN$",  "r", stdin);
-    // generic console title — AC scans window titles
     char rndTitle[16]; for (int i=0;i<12;i++) rndTitle[i]='a'+(std::rand()%26); rndTitle[12]=0;
     SetConsoleTitleA(rndTitle);
-    Stage("[boot] v1");
+
+    Stage("=== JB SILENT AIM v2 ===");
+    Stage("[boot] baslatiliyor...");
     EnableDebugPriv();
 
     rage::Offsets offsets;
@@ -286,11 +273,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     else {
         rage::SaveDefaultOffsets(cfgPath);
         rage::LoadOffsets(cfgPath, offsets);
-        Stage("[config] fivem_offsets.cfg olusturuldu");
+        Stage("[config] fivem_offsets.cfg olusturuldu (varsayilan)");
     }
 
     std::string settingsPath = exeDir + "silent_settings.ini";
 
+    Stage("[dx11] pencere olusturuluyor...");
     ImGui_ImplWin32_EnableDpiAwareness();
     wchar_t className[16]; RandClassName(className, 16);
 
@@ -299,36 +287,37 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = WndProc; wc.hInstance = hInstance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.lpszClassName = className;
     if (!RegisterClassExW(&wc)) {
-        Stage("[HATA] window class kayit basarisiz!");
+        MessageBoxA(nullptr, "Window class kayit hatasi!", "JB SILENT", MB_ICONERROR);
         system("pause");
         return 1;
     }
 
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
+    Stage("[dx11] ekran: %dx%d", screenW, screenH);
 
     HWND hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         className, L"", WS_POPUP, 0, 0, screenW, screenH,
         nullptr, nullptr, hInstance, nullptr);
     if (!hwnd) {
-        Stage("[HATA] pencere olusturulamadi!");
+        MessageBoxA(nullptr, "Pencere olusturulamadi!", "JB SILENT", MB_ICONERROR);
         system("pause");
         UnregisterClassW(className, hInstance); return 1;
     }
 
     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
     MARGINS margins{-1,-1,-1,-1}; DwmExtendFrameIntoClientArea(hwnd, &margins);
-    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    SetWindowDisplayAffinity(hwnd, 0x11);
 
+    Stage("[dx11] device olusturuluyor...");
     if (!CreateDevice(hwnd)) {
-        Stage("[HATA] DX11 device olusturulamadi!");
+        MessageBoxA(nullptr, "DX11 device olusturulamadi!\nGPU driver guncel mi?", "JB SILENT", MB_ICONERROR);
         system("pause");
         CleanupDevice(); DestroyWindow(hwnd); UnregisterClassW(className, hInstance); return 1;
     }
+    Stage("[dx11] device OK");
 
-    bypass::Apply();
-    Stage("[bypass] uygulanidi");
     if (sc::g_sc.Init())
         Stage("[syscall] indirect stubs hazir");
     else
@@ -337,6 +326,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
+    Stage("[imgui] baslatiyor...");
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -357,6 +347,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dx.device, g_dx.context);
+    Stage("[imgui] OK");
 
     mem::Process proc;
     silent::SilentAim aim(proc, offsets);
@@ -369,9 +360,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     const float clear[4] = {0.f, 0.f, 0.f, 0.f};
     bool attached = false;
 
-    Stage("[hazir] INS: menu | END: cikis | HOME: panik");
+    Stage("");
+    Stage("========================================");
+    Stage("  JB SILENT AIM HAZIR");
+    Stage("  INS  = menu ac/kapa");
+    Stage("  END  = cikis");
+    Stage("  HOME = panik (hepsini kapat)");
+    Stage("  F5   = offset yenile");
+    Stage("  F6   = ayar kaydet");
+    Stage("========================================");
     Stage("  FIVEM BEKLENIYOR...");
-    Stage("  (konsolu kucultebiirsin, kapatma)");
+    Stage("  (bu pencereyi kucultebiirsin, kapatma)");
+    Stage("");
 
     while (running) {
         MSG msg;
@@ -381,10 +381,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         if (!running) break;
         if (GetAsyncKeyState(VK_END) & 1) break;
-        // panic key — instant disable all
         if (GetAsyncKeyState(VK_HOME) & 1) {
             aim.aimCfg_.enabled = !aim.aimCfg_.enabled;
             aim.trigCfg_.enabled = false;
+            Stage("[panik] aim=%s trigger=OFF", aim.aimCfg_.enabled ? "ON" : "OFF");
         }
         if (GetAsyncKeyState(VK_INSERT) & 1) { menuOpen = !menuOpen; SetClickThrough(hwnd, !menuOpen); }
 
@@ -408,13 +408,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
         if (proc && !proc.Alive()) {
             proc.Close(); gameWindow = nullptr; attached = false;
-            Stage("[detach] FiveM kapandi");
+            bypass::g_applied = false;
+            Stage("[detach] FiveM kapandi — yeniden bekleniyor");
         }
         if (!proc && GetTickCount64() >= nextAttachMs) {
             DWORD pid = FindFiveMProcess(offsets.targetHint);
             if (pid && proc.Attach(pid)) {
                 Stage("*** FIVEM BAGLANDI pid=%lu ***", static_cast<unsigned long>(pid));
                 attached = true;
+                bypass::Apply();
+                if (bypass::g_applied)
+                    Stage("[bypass] ntdll unhook + thread hide OK");
             }
             nextAttachMs = GetTickCount64() + kAttachGapMs;
         }
@@ -435,7 +439,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         float sw = io.DisplaySize.x, sh = io.DisplaySize.y;
         if (proc) {
             aim.Update(sw, sh);
-            // only aim when game window is focused — AC flags input to background windows
             bool gameFocused = gameWindow && (GetForegroundWindow() == gameWindow);
             if (gameFocused) {
                 aim.RunAim(sw, sh);
@@ -475,11 +478,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             if (!menuOpen) SetClickThrough(hwnd, true);
         }
 
-        // minimal overlay — no ESP, just FOV circle if enabled
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         aim.RenderOverlay(dl, sw, sh);
 
-        // status pill (top-left, tiny)
         if (!menuOpen) {
             ImFont* font = ImGui::GetFont();
             char pill[128];
@@ -524,4 +525,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     DestroyWindow(hwnd); UnregisterClassW(className, hInstance);
     FreeConsole();
     return 0;
+}
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+    __try {
+        return RealMain(hInstance);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf,
+            "CRASH! exception code: 0x%08lX\n\nBunu screenshot al, lil bro'ya gonder.",
+            GetExceptionCode());
+        MessageBoxA(nullptr, buf, "JB SILENT — CRASH", MB_ICONERROR);
+        return 1;
+    }
 }
