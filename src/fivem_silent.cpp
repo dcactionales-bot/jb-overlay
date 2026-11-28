@@ -335,7 +335,26 @@ float SilentAim::HumanSmooth(float pixDist, float fovDist) const {
     return aimCfg_.smooth * factor;
 }
 
-// ---- mouse input ----
+// ---- mouse input (bypass user32 hooks via win32u) ----
+
+using NtUserSendInput_t = UINT(WINAPI*)(UINT, LPINPUT, int);
+static NtUserSendInput_t g_pNtSend = nullptr;
+static bool g_inputInit = false;
+
+static void InitInput() {
+    if (g_inputInit) return;
+    g_inputInit = true;
+    HMODULE w32u = GetModuleHandleW(L"win32u.dll");
+    if (!w32u) w32u = LoadLibraryW(L"win32u.dll");
+    if (w32u) g_pNtSend = reinterpret_cast<NtUserSendInput_t>(
+        GetProcAddress(w32u, "NtUserSendInput"));
+}
+
+static UINT SafeSendInput(UINT n, LPINPUT inp, int sz) {
+    InitInput();
+    if (g_pNtSend) return g_pNtSend(n, inp, sz);
+    return SendInput(n, inp, sz);
+}
 
 void SilentAim::MoveMouse(float dx, float dy) {
     INPUT inp{};
@@ -343,20 +362,22 @@ void SilentAim::MoveMouse(float dx, float dy) {
     inp.mi.dx = static_cast<LONG>(dx);
     inp.mi.dy = static_cast<LONG>(dy);
     inp.mi.dwFlags = MOUSEEVENTF_MOVE;
-    SendInput(1, &inp, sizeof(INPUT));
+    SafeSendInput(1, &inp, sizeof(INPUT));
 }
 
 void SilentAim::ClickMouse(bool down) {
     INPUT inp{};
     inp.type = INPUT_MOUSE;
     inp.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-    SendInput(1, &inp, sizeof(INPUT));
+    SafeSendInput(1, &inp, sizeof(INPUT));
 }
 
 // ---- aim execution ----
 
 void SilentAim::RunAim(float sw, float sh) {
     if (!aimCfg_.enabled || !sigsOk_) return;
+    // frame skip — don't move mouse every single frame, randomize timing
+    if (aimCfg_.humanize && (std::rand() % 4) == 0) return;
     if (!(GetAsyncKeyState(aimCfg_.key) & 0x8000)) {
         lockedIdx_ = -1; lockedAddr_ = 0;
         reacting_ = false;

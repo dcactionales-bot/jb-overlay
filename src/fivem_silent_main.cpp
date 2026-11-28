@@ -266,8 +266,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     freopen_s(&fDummy, "CONOUT$", "w", stdout);
     freopen_s(&fDummy, "CONOUT$", "w", stderr);
     freopen_s(&fDummy, "CONIN$",  "r", stdin);
-    SetConsoleTitleA("jb silent aim");
-    Stage("[boot] fivem silent aim v1 — cut by lil bro");
+    // generic console title — AC scans window titles
+    char rndTitle[16]; for (int i=0;i<12;i++) rndTitle[i]='a'+(std::rand()%26); rndTitle[12]=0;
+    SetConsoleTitleA(rndTitle);
+    Stage("[boot] v1");
     EnableDebugPriv();
 
     rage::Offsets offsets;
@@ -356,8 +358,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     const float clear[4] = {0.f, 0.f, 0.f, 0.f};
     bool attached = false;
 
-    Stage("[hazir] INS: menu | END: cikis");
+    Stage("[hazir] INS: menu | END: cikis | HOME: panik");
     Stage("  FIVEM BEKLENIYOR...");
+
+    // hide console after boot — less surface for window scanners
+    HWND conWnd = GetConsoleWindow();
+    if (conWnd) ShowWindow(conWnd, SW_HIDE);
 
     while (running) {
         MSG msg;
@@ -367,6 +373,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         if (!running) break;
         if (GetAsyncKeyState(VK_END) & 1) break;
+        // panic key — instant disable all
+        if (GetAsyncKeyState(VK_HOME) & 1) {
+            aim.aimCfg_.enabled = !aim.aimCfg_.enabled;
+            aim.trigCfg_.enabled = false;
+        }
         if (GetAsyncKeyState(VK_INSERT) & 1) { menuOpen = !menuOpen; SetClickThrough(hwnd, !menuOpen); }
 
         if (GetAsyncKeyState(VK_F5) & 1) {
@@ -416,8 +427,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         float sw = io.DisplaySize.x, sh = io.DisplaySize.y;
         if (proc) {
             aim.Update(sw, sh);
-            aim.RunAim(sw, sh);
-            aim.RunTrigger(sw, sh);
+            // only aim when game window is focused — AC flags input to background windows
+            bool gameFocused = gameWindow && (GetForegroundWindow() == gameWindow);
+            if (gameFocused) {
+                aim.RunAim(sw, sh);
+                aim.RunTrigger(sw, sh);
+            }
         }
 
         ImGui_ImplDX11_NewFrame();
