@@ -517,17 +517,83 @@ void SilentAim::RunTrigger(float sw, float sh) {
     }
 }
 
-// ---- minimal overlay (FOV circle only if enabled) ----
+// ---- overlay: ESP + FOV circle ----
 
 void SilentAim::RenderOverlay(ImDrawList* dl, float sw, float sh) {
-    if (!aimCfg_.drawFov || !aimCfg_.enabled) return;
     float cx = sw * 0.5f, cy = sh * 0.5f;
-    dl->AddCircle(ImVec2(cx, cy), aimCfg_.fov, IM_COL32(255,255,255,30), 64, 1.f);
+
+    // FOV circle
+    if (aimCfg_.drawFov && aimCfg_.enabled)
+        dl->AddCircle(ImVec2(cx, cy), aimCfg_.fov, IM_COL32(255,255,255,30), 64, 1.f);
 
     // locked target indicator
     if (lockedIdx_ >= 0 && lockedIdx_ < static_cast<int>(ents_.size())) {
         Vec2 b = GetBoneScreen(lockedIdx_);
         dl->AddCircle(ImVec2(b.x, b.y), 6.f, IM_COL32(255, 50, 50, 120), 12, 1.f);
+    }
+
+    // ESP
+    if (!espCfg_.enabled || !sigsOk_) return;
+
+    for (size_t i = 0; i < ents_.size(); ++i) {
+        const Entity& e = ents_[i];
+        if (espCfg_.maxDist > 0.f && e.dist > espCfg_.maxDist) continue;
+
+        Vec2 head{}, feet{};
+        rage::Vec3 feetW = e.pos;
+        rage::Vec3 headW = e.bones[BONE_HEAD];
+        headW.z += 0.2f;
+        if (!W2S(headW, head, sw, sh)) continue;
+        if (!W2S(feetW, feet, sw, sh)) continue;
+
+        float h = std::abs(feet.y - head.y);
+        if (h < 4.f) continue;
+        float w = h * 0.35f;
+        float left = head.x - w;
+        float right = head.x + w;
+        float top = head.y;
+        float bot = feet.y;
+
+        // health color: green > yellow > red
+        float hp = (e.maxHealth > 0.f) ? (e.health / e.maxHealth) : 0.f;
+        hp = std::clamp(hp, 0.f, 1.f);
+        uint8_t r = static_cast<uint8_t>((1.f - hp) * 255.f);
+        uint8_t g = static_cast<uint8_t>(hp * 255.f);
+        ImU32 col = IM_COL32(r, g, 40, 200);
+
+        if (espCfg_.boxes) {
+            dl->AddRect(ImVec2(left, top), ImVec2(right, bot), col, 0.f, 0, espCfg_.boxThick);
+        }
+
+        if (espCfg_.healthBar) {
+            float barLeft = left - 5.f;
+            float barW = 3.f;
+            float barH = h * hp;
+            dl->AddRectFilled(ImVec2(barLeft - barW, bot), ImVec2(barLeft, top),
+                IM_COL32(0, 0, 0, 120));
+            dl->AddRectFilled(ImVec2(barLeft - barW, bot), ImVec2(barLeft, bot - barH),
+                col);
+        }
+
+        if (espCfg_.distance) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.0fm", static_cast<double>(e.dist));
+            dl->AddText(ImVec2(head.x - 10.f, bot + 2.f), IM_COL32(220, 220, 220, 180), buf);
+        }
+
+        if (espCfg_.snapline) {
+            dl->AddLine(ImVec2(cx, sh), ImVec2(feet.x, feet.y), col, 1.f);
+        }
+
+        if (espCfg_.skeleton) {
+            Vec2 neck = scrBones_[BONE_NECK][i];
+            Vec2 chest = scrBones_[BONE_CHEST][i];
+            Vec2 pelvis = scrBones_[BONE_PELVIS][i];
+            ImU32 sk = IM_COL32(200, 200, 200, 120);
+            dl->AddLine(ImVec2(head.x, head.y), ImVec2(neck.x, neck.y), sk, 1.f);
+            dl->AddLine(ImVec2(neck.x, neck.y), ImVec2(chest.x, chest.y), sk, 1.f);
+            dl->AddLine(ImVec2(chest.x, chest.y), ImVec2(pelvis.x, pelvis.y), sk, 1.f);
+        }
     }
 }
 
@@ -610,6 +676,21 @@ void SilentAim::RenderMenu() {
             ImGui::EndTabItem();
         }
 
+        if (ImGui::BeginTabItem("ESP")) {
+            ImGui::Checkbox("ESP ACIK##esp", &espCfg_.enabled);
+            ImGui::Separator();
+
+            ImGui::Checkbox("KUTULAR", &espCfg_.boxes);
+            ImGui::Checkbox("CAN CUBUGU", &espCfg_.healthBar);
+            ImGui::Checkbox("MESAFE", &espCfg_.distance);
+            ImGui::Checkbox("SNAPLINE", &espCfg_.snapline);
+            ImGui::Checkbox("ISKELET", &espCfg_.skeleton);
+            ImGui::SliderFloat("MAX MESAFE##esp", &espCfg_.maxDist, 50.f, 2000.f, "%.0fm");
+            ImGui::SliderFloat("KUTU KALINLIK", &espCfg_.boxThick, 0.5f, 5.f, "%.1f");
+
+            ImGui::EndTabItem();
+        }
+
         if (ImGui::BeginTabItem("AYARLAR")) {
             ImGui::Text("SCAN: %s  (phase %d)", sigsOk_ ? "TAMAM" : "ARANIYOR...", scanPhase_);
             ImGui::Text("PedFactory:  0x%llX", static_cast<unsigned long long>(pedFactory_));
@@ -660,6 +741,14 @@ bool SilentAim::SaveSettings(const std::string& path) const {
     fprintf(f, "trig_bcount=%d\n",    trigCfg_.burstCount);
     fprintf(f, "trig_bdelay=%d\n",    trigCfg_.burstDelay);
     fprintf(f, "matrix_t=%d\n",       matrixT_ ? 1 : 0);
+    fprintf(f, "esp_enabled=%d\n",   espCfg_.enabled ? 1 : 0);
+    fprintf(f, "esp_boxes=%d\n",     espCfg_.boxes ? 1 : 0);
+    fprintf(f, "esp_health=%d\n",    espCfg_.healthBar ? 1 : 0);
+    fprintf(f, "esp_dist=%d\n",      espCfg_.distance ? 1 : 0);
+    fprintf(f, "esp_snap=%d\n",      espCfg_.snapline ? 1 : 0);
+    fprintf(f, "esp_skel=%d\n",      espCfg_.skeleton ? 1 : 0);
+    fprintf(f, "esp_maxdist=%.0f\n", static_cast<double>(espCfg_.maxDist));
+    fprintf(f, "esp_thick=%.1f\n",   static_cast<double>(espCfg_.boxThick));
     fclose(f);
     return true;
 }
@@ -703,6 +792,14 @@ bool SilentAim::LoadSettings(const std::string& path) {
         else if (!strcmp(k,"trig_bcount"))trigCfg_.burstCount = iv;
         else if (!strcmp(k,"trig_bdelay"))trigCfg_.burstDelay = iv;
         else if (!strcmp(k,"matrix_t")) matrixT_ = iv!=0;
+        else if (!strcmp(k,"esp_enabled"))espCfg_.enabled = iv!=0;
+        else if (!strcmp(k,"esp_boxes")) espCfg_.boxes = iv!=0;
+        else if (!strcmp(k,"esp_health"))espCfg_.healthBar = iv!=0;
+        else if (!strcmp(k,"esp_dist"))  espCfg_.distance = iv!=0;
+        else if (!strcmp(k,"esp_snap"))  espCfg_.snapline = iv!=0;
+        else if (!strcmp(k,"esp_skel"))  espCfg_.skeleton = iv!=0;
+        else if (!strcmp(k,"esp_maxdist"))espCfg_.maxDist = fv;
+        else if (!strcmp(k,"esp_thick")) espCfg_.boxThick = fv;
     }
     fclose(f);
     return true;

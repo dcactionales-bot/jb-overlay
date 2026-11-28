@@ -1,5 +1,5 @@
 #pragma once
-// fivem_silent.h — FiveM silent aim (external, no ESP, advanced menu)
+// fivem_silent.h — FiveM silent aim + ESP (external, all-in-one)
 // cut by lil bro
 
 #include "memory.h"
@@ -23,7 +23,7 @@ struct Entity {
     uint8_t type    = 0;
     bool isLocal    = false;
     float dist      = 0.f;
-    rage::Vec3 vel{};         // velocity for prediction
+    rage::Vec3 vel{};
 };
 
 enum Bone : int { BONE_HEAD = 0, BONE_NECK, BONE_CHEST, BONE_PELVIS, BONE_COUNT };
@@ -38,30 +38,41 @@ struct AimConfig {
     float maxSpeed    = 50.f;
     float maxDist     = 500.f;
     bool  skipDead    = true;
-    bool  drawFov     = false;     // minimal visual
+    bool  drawFov     = false;
     bool  stickyLock  = true;
     bool  prediction  = true;
     float predScale   = 0.5f;
     bool  humanize    = true;
-    float humanStart  = 2.0f;     // fast start multiplier
-    float humanEnd    = 0.3f;     // slow approach multiplier
-    float reactionMs  = 40.f;     // simulated reaction time
-    bool  rcs         = false;    // recoil compensation stub
+    float humanStart  = 2.0f;
+    float humanEnd    = 0.3f;
+    float reactionMs  = 40.f;
+    bool  rcs         = false;
     float rcsStrength = 0.5f;
+};
+
+struct EspConfig {
+    bool  enabled   = true;
+    bool  boxes     = true;
+    bool  healthBar = true;
+    bool  distance  = true;
+    bool  snapline  = false;
+    bool  skeleton  = false;
+    float maxDist   = 500.f;
+    float boxThick  = 1.5f;
 };
 
 struct TriggerConfig {
     bool  enabled    = false;
-    float radius     = 15.f;      // px radius
-    int   delayMin   = 30;        // ms
-    int   delayMax   = 80;        // ms
-    int   holdMin    = 40;        // ms
-    int   holdMax    = 120;       // ms
-    int   key        = 0;         // 0=auto (aim key), else separate key
+    float radius     = 15.f;
+    int   delayMin   = 30;
+    int   delayMax   = 80;
+    int   holdMin    = 40;
+    int   holdMax    = 120;
+    int   key        = 0;
     bool  headOnly   = true;
     bool  burstMode  = false;
     int   burstCount = 3;
-    int   burstDelay = 60;        // ms between burst shots
+    int   burstDelay = 60;
 };
 
 class SilentAim {
@@ -88,6 +99,7 @@ public:
     bool LoadSettings(const std::string& path);
 
     AimConfig     aimCfg_;
+    EspConfig     espCfg_;
     TriggerConfig trigCfg_;
 
 private:
@@ -130,14 +142,12 @@ private:
     ULONGLONG reactionStart_ = 0;
     bool      reacting_      = false;
 
-    // triggerbot state
     bool      trigFiring_    = false;
     ULONGLONG trigFireTime_  = 0;
     ULONGLONG trigHoldEnd_   = 0;
     int       trigBurstLeft_ = 0;
     ULONGLONG trigBurstNext_ = 0;
 
-    // previous positions for velocity calc
     struct PrevPos { uintptr_t addr; rage::Vec3 pos; ULONGLONG tick; };
     std::vector<PrevPos> prevPos_;
 };
