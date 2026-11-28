@@ -13,7 +13,10 @@ struct Matrix4x4 { float m[4][4]; };
 struct Offsets {
     // sig patterns (hex string, ?? = wildcard byte)
     char sigPedFactory[128];
+    char sigPedFactory2[128];
     char sigReplay[128];
+    char sigReplay2[128];
+    char sigReplay3[128];
     char sigViewMatrix[128];
     char sigViewMatrix2[128];
     char sigViewMatrix3[128];

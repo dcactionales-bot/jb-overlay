@@ -5,8 +5,11 @@
 namespace rage {
 
 Offsets::Offsets() {
-    std::strcpy(sigPedFactory, "48 8B 05 ?? ?? ?? ?? 33 FF 48 85 C0");
-    std::strcpy(sigReplay,     "48 8B 05 ?? ?? ?? ?? 48 8B D8 48 85 C0 74 29");
+    std::strcpy(sigPedFactory,  "48 8B 05 ?? ?? ?? ?? 33 FF 48 85 C0");
+    std::strcpy(sigPedFactory2, "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 ?? 8B 48");
+    std::strcpy(sigReplay,     "48 8B 05 ?? ?? ?? ?? 48 8B D8 48 85 C0");
+    std::strcpy(sigReplay2,    "48 8B 05 ?? ?? ?? ?? 48 8B C8 48 85 C0");
+    std::strcpy(sigReplay3,    "48 8B 05 ?? ?? ?? ?? 48 8B ?? 48 85 C0 74 ?? 48 8B");
     std::strcpy(sigViewMatrix,  "48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 ?? E8");
     std::strcpy(sigViewMatrix2, "48 8D 15 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8");
     std::strcpy(sigViewMatrix3, "48 8D 15 ?? ?? ?? ?? 48 8B CD E8");
@@ -59,7 +62,10 @@ bool LoadOffsets(const std::string& path, Offsets& off) {
         size_t vl = strlen(v); while (vl && v[vl-1] == ' ') v[--vl] = 0;
 
         if (!strcmp(k, "sig_pedfactory"))    strncpy(off.sigPedFactory, v, 127);
+        else if (!strcmp(k, "sig_pedfactory2")) strncpy(off.sigPedFactory2, v, 127);
         else if (!strcmp(k, "sig_replay"))   strncpy(off.sigReplay, v, 127);
+        else if (!strcmp(k, "sig_replay2"))  strncpy(off.sigReplay2, v, 127);
+        else if (!strcmp(k, "sig_replay3"))  strncpy(off.sigReplay3, v, 127);
         else if (!strcmp(k, "sig_viewmatrix")) strncpy(off.sigViewMatrix, v, 127);
         else if (!strcmp(k, "sig_viewmatrix2")) strncpy(off.sigViewMatrix2, v, 127);
         else if (!strcmp(k, "sig_viewmatrix3")) strncpy(off.sigViewMatrix3, v, 127);
@@ -91,7 +97,10 @@ void SaveDefaultOffsets(const std::string& path) {
     fprintf(f, "target_hint = %s\n\n", d.targetHint);
     fprintf(f, "# sig patterns (hex, ?? = wildcard)\n");
     fprintf(f, "sig_pedfactory = %s\n", d.sigPedFactory);
+    fprintf(f, "sig_pedfactory2 = %s\n", d.sigPedFactory2);
     fprintf(f, "sig_replay = %s\n", d.sigReplay);
+    fprintf(f, "sig_replay2 = %s\n", d.sigReplay2);
+    fprintf(f, "sig_replay3 = %s\n", d.sigReplay3);
     fprintf(f, "sig_viewmatrix = %s\n", d.sigViewMatrix);
     fprintf(f, "sig_viewmatrix2 = %s\n", d.sigViewMatrix2);
     fprintf(f, "sig_viewmatrix3 = %s\n\n", d.sigViewMatrix3);

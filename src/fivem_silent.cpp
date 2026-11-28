@@ -118,17 +118,35 @@ bool SilentAim::ScanSignatures() {
     if (!base || !size) return false;
     scanPhase_ = 2;
 
-    uintptr_t s1 = PatternScan(base, size, off_.sigPedFactory);
-    if (s1) {
-        uintptr_t g = ResolveRip(s1);
-        if (g) { auto p = proc_.Read<uint64_t>(g); if (p && *p) pedFactory_ = static_cast<uintptr_t>(*p); }
+    // try multiple PedFactory sigs
+    const char* pfSigs[] = { off_.sigPedFactory, off_.sigPedFactory2 };
+    for (int pi = 0; pi < 2 && !pedFactory_; ++pi) {
+        if (!pfSigs[pi][0]) continue;
+        uintptr_t s1 = PatternScan(base, size, pfSigs[pi]);
+        if (s1) {
+            uintptr_t g = ResolveRip(s1);
+            if (g) { auto p = proc_.Read<uint64_t>(g); if (p && *p) pedFactory_ = static_cast<uintptr_t>(*p); }
+        }
     }
     scanPhase_ = 3;
 
-    uintptr_t s2 = PatternScan(base, size, off_.sigReplay);
-    if (s2) {
-        uintptr_t g = ResolveRip(s2);
-        if (g) { auto p = proc_.Read<uint64_t>(g); if (p && *p) replayIface_ = static_cast<uintptr_t>(*p); }
+    // try multiple Replay sigs
+    const char* rpSigs[] = { off_.sigReplay, off_.sigReplay2, off_.sigReplay3 };
+    for (int ri = 0; ri < 3 && !replayIface_; ++ri) {
+        if (!rpSigs[ri][0]) continue;
+        uintptr_t s2 = PatternScan(base, size, rpSigs[ri]);
+        if (s2) {
+            uintptr_t g = ResolveRip(s2);
+            if (g) {
+                auto p = proc_.Read<uint64_t>(g);
+                if (p && *p) {
+                    // validate: the replay interface should have a ped interface pointer
+                    auto rp = static_cast<uintptr_t>(*p);
+                    auto piTest = proc_.Read<uint64_t>(rp + off_.replayPedIface);
+                    if (piTest && *piTest) replayIface_ = rp;
+                }
+            }
+        }
     }
     scanPhase_ = 4;
 
@@ -212,14 +230,36 @@ void SilentAim::ReadEntities() {
     if (!piP || !*piP) return;
     auto pi = static_cast<uintptr_t>(*piP);
 
-    uintptr_t lb = pi + off_.pedIfaceList;
-    auto aP = proc_.Read<uint64_t>(lb + off_.listArr);
-    auto cP = proc_.Read<int32_t>(lb + off_.listCount);
-    if (!aP || !*aP || !cP) return;
-
-    auto arr = static_cast<uintptr_t>(*aP);
-    int cnt = std::clamp(*cP, 0, 256);
-    if (!cnt) return;
+    // try multiple pedIfaceList offsets until one gives valid data
+    static const uint32_t kListOffsets[] = { 0x100, 0x110, 0x118, 0x1F0, 0x108, 0x148 };
+    uint32_t listOff = off_.pedIfaceList;
+    uintptr_t arr = 0;
+    int cnt = 0;
+    {
+        uintptr_t lb = pi + listOff;
+        auto aP = proc_.Read<uint64_t>(lb + off_.listArr);
+        auto cP = proc_.Read<int32_t>(lb + off_.listCount);
+        if (aP && *aP && cP && *cP > 0 && *cP < 300) {
+            arr = static_cast<uintptr_t>(*aP);
+            cnt = std::clamp(*cP, 0, 256);
+        }
+    }
+    // fallback: try other known offsets
+    if (!cnt) {
+        for (uint32_t tryOff : kListOffsets) {
+            if (tryOff == listOff) continue;
+            uintptr_t lb = pi + tryOff;
+            auto aP = proc_.Read<uint64_t>(lb + off_.listArr);
+            auto cP = proc_.Read<int32_t>(lb + off_.listCount);
+            if (aP && *aP && cP && *cP > 0 && *cP < 300) {
+                arr = static_cast<uintptr_t>(*aP);
+                cnt = std::clamp(*cP, 0, 256);
+                off_.pedIfaceList = tryOff;
+                break;
+            }
+        }
+    }
+    if (!cnt || !arr) return;
 
     std::vector<uint64_t> ptrs(static_cast<size_t>(cnt));
     if (!proc_.ReadBuf(arr, ptrs.data(), static_cast<size_t>(cnt) * sizeof(uint64_t))) return;
