@@ -7,6 +7,7 @@
 #include <dxgi.h>
 #include <dwmapi.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
