@@ -88,3 +88,26 @@ add_custom_command(TARGET fivem_overlay POST_BUILD
         "$<TARGET_FILE_DIR:fivem_overlay>/fivem_offsets.cfg"
     COMMENT "Copying fivem_offsets.cfg to output directory"
 )
+
+# ---- FiveM silent aim (no ESP, aim + trigger only) ----
+add_executable(fivem_silent WIN32
+    src/fivem_silent_main.cpp
+    src/fivem_silent.cpp
+    src/fivem_rage.cpp
+    src/memory.cpp
+)
+target_link_libraries(fivem_silent PRIVATE imgui d3d11 dxgi d3dcompiler dwmapi shell32 advapi32 setupapi)
+if(MSVC)
+    target_compile_options(fivem_silent PRIVATE /W4 /permissive-)
+    target_compile_definitions(fivem_silent PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    set_target_properties(fivem_silent PROPERTIES
+        LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
+else()
+    target_compile_options(fivem_silent PRIVATE -Wall -Wextra)
+endif()
+add_custom_command(TARGET fivem_silent POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/fivem_offsets.cfg"
+        "$<TARGET_FILE_DIR:fivem_silent>/fivem_offsets.cfg"
+    COMMENT "Copying fivem_offsets.cfg to output directory"
+)
