@@ -247,12 +247,8 @@ void EnableDebugPriv() {
 
 }  // namespace
 
-static int RealMain(HINSTANCE hInstance) {
-    AllocConsole();
-    FILE* fDummy;
-    freopen_s(&fDummy, "CONOUT$", "w", stdout);
-    freopen_s(&fDummy, "CONOUT$", "w", stderr);
-    freopen_s(&fDummy, "CONIN$",  "r", stdin);
+static int RealMain() {
+    HINSTANCE hInstance = GetModuleHandleW(nullptr);
     char rndTitle[16]; for (int i=0;i<12;i++) rndTitle[i]='a'+(std::rand()%26); rndTitle[12]=0;
     SetConsoleTitleA(rndTitle);
 
@@ -520,22 +516,24 @@ static int RealMain(HINSTANCE hInstance) {
     }
 
     aim.SaveSettings(settingsPath);
+    Stage("[cikis] kapatiliyor...");
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext(); CleanupDevice();
     DestroyWindow(hwnd); UnregisterClassW(className, hInstance);
-    FreeConsole();
     return 0;
 }
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+int main() {
+    std::printf("JB SILENT AIM — baslatiliyor...\n");
+    std::fflush(stdout);
     __try {
-        return RealMain(hInstance);
+        return RealMain();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        char buf[256];
-        std::snprintf(buf, sizeof buf,
-            "CRASH! exception code: 0x%08lX\n\nBunu screenshot al, lil bro'ya gonder.",
-            GetExceptionCode());
-        MessageBoxA(nullptr, buf, "JB SILENT — CRASH", MB_ICONERROR);
+        std::printf("\n!!! CRASH !!! kod: 0x%08lX\n", GetExceptionCode());
+        std::printf("bu ekrani screenshot al, gonder.\n");
+        std::fflush(stdout);
+        MessageBoxA(nullptr, "CRASH oldu! konsoldaki kodu gonder.", "JB SILENT", MB_ICONERROR);
+        system("pause");
         return 1;
     }
 }

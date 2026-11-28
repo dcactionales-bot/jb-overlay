@@ -90,7 +90,8 @@ add_custom_command(TARGET fivem_overlay POST_BUILD
 )
 
 # ---- FiveM silent aim (no ESP, aim + trigger only) ----
-add_executable(fivem_silent WIN32
+# console subsystem so the exe always has a visible console for errors
+add_executable(fivem_silent
     src/fivem_silent_main.cpp
     src/fivem_silent.cpp
     src/fivem_rage.cpp
@@ -100,11 +101,15 @@ target_link_libraries(fivem_silent PRIVATE imgui d3d11 dxgi d3dcompiler dwmapi s
 if(MSVC)
     target_compile_options(fivem_silent PRIVATE /W4 /permissive-)
     target_compile_definitions(fivem_silent PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    # static CRT so no vcruntime140.dll dependency
+    set_property(TARGET fivem_silent PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     set_target_properties(fivem_silent PROPERTIES
         LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
 else()
     target_compile_options(fivem_silent PRIVATE -Wall -Wextra)
 endif()
+# imgui also needs static CRT to match
+set_property(TARGET imgui PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_custom_command(TARGET fivem_silent POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/fivem_offsets.cfg"
