@@ -109,6 +109,72 @@ uintptr_t SilentAim::ResolveRip(uintptr_t instr) const {
     return instr + 7 + static_cast<uintptr_t>(static_cast<intptr_t>(*rel));
 }
 
+bool SilentAim::BruteForceFindReplay(uintptr_t base, uint32_t size) {
+    printf("[brute] scanning %u MB for mov reg,[rip+disp32]...\n", size >> 20);
+    constexpr uint32_t kChunk = 1u << 20;
+    std::vector<uint8_t> buf(kChunk);
+
+    static const uint32_t kPedIfaceOff[] = { 0x10, 0x18, 0x08, 0x20, 0x28, 0x30 };
+    static const uint32_t kListOff[]     = { 0x100, 0x110, 0x118, 0x1F0, 0x108, 0x148, 0x1E0, 0x1E8, 0x0F0, 0x0F8 };
+
+    int candidates = 0;
+    for (uint32_t off = 0; off < size; off += kChunk - 8) {
+        uint32_t rSz = (std::min)(kChunk, size - off);
+        if (rSz < 8) break;
+        if (!proc_.ReadBuf(base + off, buf.data(), rSz)) continue;
+
+        for (uint32_t i = 0; i + 7 <= rSz; ++i) {
+            uint8_t rex = buf[i];
+            if (rex != 0x48 && rex != 0x4C) continue;
+            if (buf[i+1] != 0x8B) continue;
+            uint8_t modrm = buf[i+2];
+            if ((modrm & 0xC7) != 0x05) continue;
+
+            int32_t disp = 0;
+            std::memcpy(&disp, &buf[i+3], 4);
+            uintptr_t instrAddr = base + off + i;
+            uintptr_t global = instrAddr + 7 + static_cast<uintptr_t>(static_cast<intptr_t>(disp));
+
+            if (global < base || global > base + size + 0x1000000) continue;
+
+            auto ptrVal = proc_.Read<uint64_t>(global);
+            if (!ptrVal || !*ptrVal) continue;
+            auto rp = static_cast<uintptr_t>(*ptrVal);
+            if (rp < 0x10000 || rp > 0x7FFFFFFFFFFF) continue;
+
+            for (uint32_t piOff : kPedIfaceOff) {
+                auto piVal = proc_.Read<uint64_t>(rp + piOff);
+                if (!piVal || !*piVal) continue;
+                auto pi = static_cast<uintptr_t>(*piVal);
+                if (pi < 0x10000 || pi > 0x7FFFFFFFFFFF) continue;
+
+                for (uint32_t lOff : kListOff) {
+                    auto arrP = proc_.Read<uint64_t>(pi + lOff);
+                    auto cntP = proc_.Read<int32_t>(pi + lOff + 8);
+                    if (!arrP || !*arrP || !cntP) continue;
+                    int cnt = *cntP;
+                    if (cnt < 1 || cnt > 512) continue;
+                    auto arrAddr = static_cast<uintptr_t>(*arrP);
+                    if (arrAddr < 0x10000) continue;
+
+                    auto firstPed = proc_.Read<uint64_t>(arrAddr);
+                    if (!firstPed || !*firstPed) continue;
+
+                    replayIface_ = rp;
+                    off_.replayPedIface = piOff;
+                    off_.pedIfaceList = lOff;
+                    printf("[brute] FOUND replay at %p (global=%p pedIface=+0x%X list=+0x%X cnt=%d)\n",
+                           reinterpret_cast<void*>(rp), reinterpret_cast<void*>(global), piOff, lOff, cnt);
+                    return true;
+                }
+                ++candidates;
+            }
+        }
+    }
+    printf("[brute] done, %d candidates checked, nothing matched\n", candidates);
+    return false;
+}
+
 bool SilentAim::ScanSignatures() {
     if (sigsOk_) return true;
     scanPhase_ = 1;
@@ -117,6 +183,7 @@ bool SilentAim::ScanSignatures() {
     uint32_t  size = MainModuleSize(base);
     if (!base || !size) return false;
     scanPhase_ = 2;
+    printf("[scan] module base=%p size=%u MB\n", reinterpret_cast<void*>(base), size >> 20);
 
     // try multiple PedFactory sigs
     const char* pfSigs[] = { off_.sigPedFactory, off_.sigPedFactory2 };
@@ -127,30 +194,56 @@ bool SilentAim::ScanSignatures() {
             uintptr_t g = ResolveRip(s1);
             if (g) { auto p = proc_.Read<uint64_t>(g); if (p && *p) pedFactory_ = static_cast<uintptr_t>(*p); }
         }
+        printf("[scan] PF sig%d: %s -> %p\n", pi, s1 ? "HIT" : "miss", reinterpret_cast<void*>(pedFactory_));
     }
     scanPhase_ = 3;
 
-    // try multiple Replay sigs
-    const char* rpSigs[] = { off_.sigReplay, off_.sigReplay2, off_.sigReplay3 };
-    for (int ri = 0; ri < 3 && !replayIface_; ++ri) {
-        if (!rpSigs[ri][0]) continue;
+    // try multiple Replay sigs — also try mov rcx (0D), mov rdx (15), mov rbx (1D) variants
+    const char* rpSigs[] = {
+        off_.sigReplay, off_.sigReplay2, off_.sigReplay3,
+        "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 ?? 48 8B",
+        "48 8B 0D ?? ?? ?? ?? 48 8B D9 48 85 C9",
+        "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 ?? 48 8B 48",
+        "48 8B 05 ?? ?? ?? ?? 48 8B 48 ?? E8 ?? ?? ?? ?? 48 8B D8",
+        "48 8B 1D ?? ?? ?? ?? 48 85 DB 74 ?? 48 8B",
+    };
+    for (int ri = 0; ri < 8 && !replayIface_; ++ri) {
+        if (!rpSigs[ri] || !rpSigs[ri][0]) continue;
         uintptr_t s2 = PatternScan(base, size, rpSigs[ri]);
+        printf("[scan] RP sig%d: %s (addr=%p)", ri, s2 ? "HIT" : "miss", reinterpret_cast<void*>(s2));
         if (s2) {
             uintptr_t g = ResolveRip(s2);
+            printf(" global=%p", reinterpret_cast<void*>(g));
             if (g) {
                 auto p = proc_.Read<uint64_t>(g);
                 if (p && *p) {
-                    // validate: the replay interface should have a ped interface pointer
                     auto rp = static_cast<uintptr_t>(*p);
-                    auto piTest = proc_.Read<uint64_t>(rp + off_.replayPedIface);
-                    if (piTest && *piTest) replayIface_ = rp;
+                    printf(" ptr=%p", reinterpret_cast<void*>(rp));
+                    // try multiple replayPedIface offsets
+                    static const uint32_t kPiOff[] = { 0x18, 0x10, 0x08, 0x20, 0x28, 0x30 };
+                    for (uint32_t piOff : kPiOff) {
+                        auto piTest = proc_.Read<uint64_t>(rp + piOff);
+                        if (piTest && *piTest) {
+                            replayIface_ = rp;
+                            off_.replayPedIface = piOff;
+                            printf(" pedIface=+0x%X OK", piOff);
+                            break;
+                        }
+                    }
                 }
             }
         }
+        printf("\n");
+    }
+
+    // brute force fallback
+    if (!replayIface_) {
+        printf("[scan] all replay sigs failed, trying brute force...\n");
+        BruteForceFindReplay(base, size);
     }
     scanPhase_ = 4;
 
-    // try multiple viewmatrix sigs — the short ones match too many instructions
+    // try multiple viewmatrix sigs
     const char* vmSigs[] = { off_.sigViewMatrix, off_.sigViewMatrix2, off_.sigViewMatrix3 };
     for (int vi = 0; vi < 3 && !vmAddr_; ++vi) {
         if (!vmSigs[vi][0]) continue;
@@ -158,14 +251,12 @@ bool SilentAim::ScanSignatures() {
         if (s3) {
             uintptr_t g = ResolveRip(s3);
             if (g) {
-                // validate: read matrix and check not all zeros
                 float test[16]{};
                 if (proc_.ReadBuf(g + off_.vmOffset, test, sizeof test)) {
                     bool allZero = true;
                     for (int j = 0; j < 16; ++j) if (test[j] != 0.f) { allZero = false; break; }
                     if (!allZero) vmAddr_ = g;
                 }
-                // also try offset 0 if vmOffset didn't work
                 if (!vmAddr_) {
                     float test2[16]{};
                     if (proc_.ReadBuf(g, test2, sizeof test2)) {
@@ -176,10 +267,16 @@ bool SilentAim::ScanSignatures() {
                 }
             }
         }
+        printf("[scan] VM sig%d: %s -> %p\n", vi, s3 ? "HIT" : "miss", reinterpret_cast<void*>(vmAddr_));
     }
     scanPhase_ = 5;
 
     sigsOk_ = (pedFactory_ != 0 && replayIface_ != 0);
+    printf("[scan] result: PF=%p RP=%p VM=%p %s\n",
+           reinterpret_cast<void*>(pedFactory_),
+           reinterpret_cast<void*>(replayIface_),
+           reinterpret_cast<void*>(vmAddr_),
+           sigsOk_ ? "OK" : "FAIL");
     return sigsOk_;
 }
 
