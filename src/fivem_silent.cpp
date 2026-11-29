@@ -175,30 +175,51 @@ bool SilentAim::BruteForceFindReplay(uintptr_t base, uint32_t size) {
     return false;
 }
 
+bool SilentAim::TryResolveReplay(uintptr_t sigAddr) {
+    uintptr_t g = ResolveRip(sigAddr);
+    if (!g) return false;
+    auto p = proc_.Read<uint64_t>(g);
+    if (!p || !*p) return false;
+    auto rp = static_cast<uintptr_t>(*p);
+    if (rp < 0x10000 || rp > 0x7FFFFFFFFFFF) return false;
+
+    static const uint32_t kPiOff[] = { 0x18, 0x10, 0x08, 0x20, 0x28, 0x30 };
+    for (uint32_t piOff : kPiOff) {
+        auto piTest = proc_.Read<uint64_t>(rp + piOff);
+        if (piTest && *piTest) {
+            replayIface_ = rp;
+            off_.replayPedIface = piOff;
+            printf("[scan] RP resolved: ptr=%p pedIface=+0x%X\n", reinterpret_cast<void*>(rp), piOff);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SilentAim::ScanSignatures() {
     if (sigsOk_) return true;
     scanPhase_ = 1;
 
-    uintptr_t base = MainModuleBase();
-    uint32_t  size = MainModuleSize(base);
-    if (!base || !size) return false;
-    scanPhase_ = 2;
-    printf("[scan] module base=%p size=%u MB\n", reinterpret_cast<void*>(base), size >> 20);
+    // enumerate ALL loaded modules — FiveM loads game code in DLLs, not just the exe
+    auto modules = proc_.EnumModules();
+    uintptr_t mainBase = MainModuleBase();
+    uint32_t  mainSize = MainModuleSize(mainBase);
 
-    // try multiple PedFactory sigs
-    const char* pfSigs[] = { off_.sigPedFactory, off_.sigPedFactory2 };
-    for (int pi = 0; pi < 2 && !pedFactory_; ++pi) {
-        if (!pfSigs[pi][0]) continue;
-        uintptr_t s1 = PatternScan(base, size, pfSigs[pi]);
-        if (s1) {
-            uintptr_t g = ResolveRip(s1);
-            if (g) { auto p = proc_.Read<uint64_t>(g); if (p && *p) pedFactory_ = static_cast<uintptr_t>(*p); }
+    // ensure main module is first in list
+    if (mainBase && mainSize) {
+        bool found = false;
+        for (auto& m : modules) {
+            if (m.base == mainBase) { found = true; break; }
         }
-        printf("[scan] PF sig%d: %s -> %p\n", pi, s1 ? "HIT" : "miss", reinterpret_cast<void*>(pedFactory_));
+        if (!found) modules.insert(modules.begin(), {mainBase, mainSize});
     }
-    scanPhase_ = 3;
 
-    // try multiple Replay sigs — also try mov rcx (0D), mov rdx (15), mov rbx (1D) variants
+    printf("[scan] %zu modules loaded\n", modules.size());
+    for (auto& m : modules)
+        printf("[scan]   %p  %u KB\n", reinterpret_cast<void*>(m.base), m.size >> 10);
+    scanPhase_ = 2;
+
+    const char* pfSigs[] = { off_.sigPedFactory, off_.sigPedFactory2 };
     const char* rpSigs[] = {
         off_.sigReplay, off_.sigReplay2, off_.sigReplay3,
         "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 ?? 48 8B",
@@ -207,75 +228,134 @@ bool SilentAim::ScanSignatures() {
         "48 8B 05 ?? ?? ?? ?? 48 8B 48 ?? E8 ?? ?? ?? ?? 48 8B D8",
         "48 8B 1D ?? ?? ?? ?? 48 85 DB 74 ?? 48 8B",
     };
-    for (int ri = 0; ri < 8 && !replayIface_; ++ri) {
-        if (!rpSigs[ri] || !rpSigs[ri][0]) continue;
-        uintptr_t s2 = PatternScan(base, size, rpSigs[ri]);
-        printf("[scan] RP sig%d: %s (addr=%p)", ri, s2 ? "HIT" : "miss", reinterpret_cast<void*>(s2));
-        if (s2) {
-            uintptr_t g = ResolveRip(s2);
-            printf(" global=%p", reinterpret_cast<void*>(g));
-            if (g) {
-                auto p = proc_.Read<uint64_t>(g);
-                if (p && *p) {
-                    auto rp = static_cast<uintptr_t>(*p);
-                    printf(" ptr=%p", reinterpret_cast<void*>(rp));
-                    // try multiple replayPedIface offsets
-                    static const uint32_t kPiOff[] = { 0x18, 0x10, 0x08, 0x20, 0x28, 0x30 };
-                    for (uint32_t piOff : kPiOff) {
-                        auto piTest = proc_.Read<uint64_t>(rp + piOff);
-                        if (piTest && *piTest) {
-                            replayIface_ = rp;
-                            off_.replayPedIface = piOff;
-                            printf(" pedIface=+0x%X OK", piOff);
-                            break;
+    const char* vmSigs[] = { off_.sigViewMatrix, off_.sigViewMatrix2, off_.sigViewMatrix3 };
+
+    // scan every module for all three pointers
+    for (auto& mod : modules) {
+        if (!mod.base || !mod.size || mod.size < 0x1000) continue;
+
+        // PedFactory
+        if (!pedFactory_) {
+            for (int pi = 0; pi < 2; ++pi) {
+                if (!pfSigs[pi][0]) continue;
+                uintptr_t s = PatternScan(mod.base, mod.size, pfSigs[pi]);
+                if (s) {
+                    uintptr_t g = ResolveRip(s);
+                    if (g) {
+                        auto p = proc_.Read<uint64_t>(g);
+                        if (p && *p) {
+                            pedFactory_ = static_cast<uintptr_t>(*p);
+                            printf("[scan] PF found in %p sig%d -> %p\n",
+                                   reinterpret_cast<void*>(mod.base), pi, reinterpret_cast<void*>(pedFactory_));
                         }
                     }
                 }
             }
         }
-        printf("\n");
-    }
 
-    // brute force fallback
-    if (!replayIface_) {
-        printf("[scan] all replay sigs failed, trying brute force...\n");
-        BruteForceFindReplay(base, size);
-    }
-    scanPhase_ = 4;
-
-    // try multiple viewmatrix sigs
-    const char* vmSigs[] = { off_.sigViewMatrix, off_.sigViewMatrix2, off_.sigViewMatrix3 };
-    for (int vi = 0; vi < 3 && !vmAddr_; ++vi) {
-        if (!vmSigs[vi][0]) continue;
-        uintptr_t s3 = PatternScan(base, size, vmSigs[vi]);
-        if (s3) {
-            uintptr_t g = ResolveRip(s3);
-            if (g) {
-                float test[16]{};
-                if (proc_.ReadBuf(g + off_.vmOffset, test, sizeof test)) {
-                    bool allZero = true;
-                    for (int j = 0; j < 16; ++j) if (test[j] != 0.f) { allZero = false; break; }
-                    if (!allZero) vmAddr_ = g;
+        // CReplayInterface
+        if (!replayIface_) {
+            for (int ri = 0; ri < 8; ++ri) {
+                if (!rpSigs[ri] || !rpSigs[ri][0]) continue;
+                uintptr_t s = PatternScan(mod.base, mod.size, rpSigs[ri]);
+                if (s && TryResolveReplay(s)) {
+                    printf("[scan] RP found in module %p sig%d\n", reinterpret_cast<void*>(mod.base), ri);
+                    break;
                 }
-                if (!vmAddr_) {
-                    float test2[16]{};
-                    if (proc_.ReadBuf(g, test2, sizeof test2)) {
-                        bool allZero = true;
-                        for (int j = 0; j < 16; ++j) if (test2[j] != 0.f) { allZero = false; break; }
-                        if (!allZero) { vmAddr_ = g; off_.vmOffset = 0; }
+            }
+        }
+
+        // ViewMatrix
+        if (!vmAddr_) {
+            for (int vi = 0; vi < 3; ++vi) {
+                if (!vmSigs[vi][0]) continue;
+                uintptr_t s = PatternScan(mod.base, mod.size, vmSigs[vi]);
+                if (s) {
+                    uintptr_t g = ResolveRip(s);
+                    if (g) {
+                        float test[16]{};
+                        if (proc_.ReadBuf(g + off_.vmOffset, test, sizeof test)) {
+                            bool allZero = true;
+                            for (int j = 0; j < 16; ++j) if (test[j] != 0.f) { allZero = false; break; }
+                            if (!allZero) {
+                                vmAddr_ = g;
+                                printf("[scan] VM found in %p sig%d (offset=0x%X)\n",
+                                       reinterpret_cast<void*>(mod.base), vi, off_.vmOffset);
+                            }
+                        }
+                        if (!vmAddr_) {
+                            float test2[16]{};
+                            if (proc_.ReadBuf(g, test2, sizeof test2)) {
+                                bool allZero = true;
+                                for (int j = 0; j < 16; ++j) if (test2[j] != 0.f) { allZero = false; break; }
+                                if (!allZero) {
+                                    vmAddr_ = g; off_.vmOffset = 0;
+                                    printf("[scan] VM found in %p sig%d (offset=0)\n",
+                                           reinterpret_cast<void*>(mod.base), vi);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        printf("[scan] VM sig%d: %s -> %p\n", vi, s3 ? "HIT" : "miss", reinterpret_cast<void*>(vmAddr_));
+
+        if (pedFactory_ && replayIface_ && vmAddr_) break;
+    }
+    scanPhase_ = 3;
+
+    // brute force fallback across all modules
+    if (!replayIface_) {
+        printf("[scan] all replay sigs failed across %zu modules, trying brute force...\n", modules.size());
+        for (auto& mod : modules) {
+            if (!mod.base || mod.size < 0x100000) continue;
+            if (BruteForceFindReplay(mod.base, mod.size)) break;
+        }
+    }
+    scanPhase_ = 4;
+
+    // entity pool fallback: scan for CPedFactory->ped array directly
+    if (!replayIface_ && pedFactory_) {
+        printf("[scan] RP not found, trying CPedFactory pool walk...\n");
+        // walk from factory: at various offsets, look for array+count pattern
+        for (uint32_t poolOff = 0x08; poolOff <= 0x200; poolOff += 0x08) {
+            auto val = proc_.Read<uint64_t>(pedFactory_ + poolOff);
+            if (!val || !*val) continue;
+            auto sub = static_cast<uintptr_t>(*val);
+            if (sub < 0x10000 || sub > 0x7FFFFFFFFFFF) continue;
+
+            // check if sub looks like a ped interface (has list at some offset)
+            static const uint32_t kListOff[] = { 0x100, 0x110, 0x118, 0x1F0, 0x108, 0x148, 0x0F0, 0x0F8, 0x1E0, 0x1E8 };
+            for (uint32_t lOff : kListOff) {
+                auto arrP = proc_.Read<uint64_t>(sub + lOff);
+                auto cntP = proc_.Read<int32_t>(sub + lOff + 8);
+                if (!arrP || !*arrP || !cntP) continue;
+                int cnt = *cntP;
+                if (cnt < 1 || cnt > 512) continue;
+                auto firstPed = proc_.Read<uint64_t>(static_cast<uintptr_t>(*arrP));
+                if (!firstPed || !*firstPed) continue;
+
+                // validate first ped has plausible health
+                auto hp = proc_.Read<float>(static_cast<uintptr_t>(*firstPed) + off_.pedHealth);
+                if (!hp || *hp < 0.f || *hp > 1000.f) continue;
+
+                replayIface_ = pedFactory_;
+                off_.replayPedIface = poolOff;
+                off_.pedIfaceList = lOff;
+                printf("[scan] POOL walk found: factory+0x%X -> sub+0x%X cnt=%d\n", poolOff, lOff, cnt);
+                goto pool_done;
+            }
+        }
+        pool_done:;
     }
     scanPhase_ = 5;
 
     sigsOk_ = (pedFactory_ != 0 && replayIface_ != 0);
-    printf("[scan] result: PF=%p RP=%p VM=%p %s\n",
+    printf("[scan] result: PF=%p RP=%p VM=%p modules=%zu %s\n",
            reinterpret_cast<void*>(pedFactory_),
            reinterpret_cast<void*>(replayIface_),
            reinterpret_cast<void*>(vmAddr_),
+           modules.size(),
            sigsOk_ ? "OK" : "FAIL");
     return sigsOk_;
 }

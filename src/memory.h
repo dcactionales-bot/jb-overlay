@@ -14,6 +14,7 @@
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 static_assert(sizeof(void*) == 8, "x64 build only");
 
@@ -74,6 +75,9 @@ public:
     // VirtualQueryEx sweep over MEM_IMAGE allocation bases, name matched against the export directory.
     // Misses images without exports (typically the main exe) - those come from the Ldr walk.
     std::optional<ModuleInfo> FindModuleScan(std::wstring_view name) const;
+
+    // all loaded modules via LDR walk
+    std::vector<ModuleInfo> EnumModules() const;
 
 private:
     bool      Native64() const noexcept;

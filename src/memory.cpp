@@ -242,6 +242,34 @@ std::optional<ModuleInfo> Process::FindModuleScan(std::wstring_view name) const 
     return std::nullopt;
 }
 
+std::vector<ModuleInfo> Process::EnumModules() const {
+    std::vector<ModuleInfo> out;
+    if (!Native64()) return out;
+
+    const uintptr_t peb = PebAddress();
+    if (!peb) return out;
+
+    const auto ldr = Read<uint64_t>(peb + kPebLdr);
+    if (!ldr || !*ldr) return out;
+
+    const auto inited = Read<uint8_t>(static_cast<uintptr_t>(*ldr) + kLdrInitialized);
+    if (!inited || !*inited) return out;
+
+    const uintptr_t head = static_cast<uintptr_t>(*ldr) + kLdrLoadOrderList;
+    const auto first = Read<uint64_t>(head);
+    if (!first) return out;
+
+    uintptr_t cur = static_cast<uintptr_t>(*first);
+    for (size_t i = 0; i < kMaxModules && cur && cur != head; ++i) {
+        const auto e = Read<LdrEntry>(cur);
+        if (!e) break;
+        if (e->dllBase && e->sizeOfImage > 0)
+            out.push_back({static_cast<uintptr_t>(e->dllBase), e->sizeOfImage});
+        cur = static_cast<uintptr_t>(e->flink);
+    }
+    return out;
+}
+
 bool Process::Native64() const noexcept {
     BOOL wow = TRUE;
     return h_ && IsWow64Process(h_, &wow) && !wow;

@@ -105,6 +105,7 @@ public:
 private:
     bool      ScanSignatures();
     bool      BruteForceFindReplay(uintptr_t base, uint32_t size);
+    bool      TryResolveReplay(uintptr_t sigAddr);
     uintptr_t MainModuleBase() const;
     uint32_t  MainModuleSize(uintptr_t base) const;
     uintptr_t PatternScan(uintptr_t base, uint32_t size, const char* sig) const;
